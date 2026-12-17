@@ -8,7 +8,7 @@ function formatMessage(message?: string | Error): string {
 }
 
 export class RuntimeError extends Error {
-  private readonly _reason: Error
+  private readonly _reason: Error | undefined
 
   constructor()
   constructor(message: string)
@@ -19,7 +19,7 @@ export class RuntimeError extends Error {
     this._reason = reason
   }
 
-  get reason(): Error {
+  get reason(): Error | undefined {
     return this._reason
   }
 }
