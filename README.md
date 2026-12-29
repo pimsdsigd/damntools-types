@@ -137,6 +137,11 @@ Same `Dict` contract as `KV`, backed by a native `Map` (supports any key type, p
 
 A `KV` whose mutators (`put`, `remove`, `clear`, `putAll`, `filter`, `merge`) all throw `IllegalAccessError`.
 
+#### Choosing `KV` or `MapKV`
+
+- **`KV`** — best for dense, stable, string-keyed or contiguous-numeric data: static configuration/definitions, quick `from(object)`, hot `get`/`put`, and `collect()` to plain objects. Avoid sparse numeric keys and frequent `size()` calls (`size()` is O(n)).
+- **`MapKV`** — best for sparse or coordinate/numeric/symbol keys, O(1) `size()`, and iteration-heavy work (`entries`, `find`, `select`, `filter`, `map*`, `equals`): caches, spatial/chunk stores, and temporary query dictionaries. For very large delete/reinsert-heavy maps, prefer chunked maps or `KV` where applicable.
+
 ### Optional
 
 `Optional<T>` is a container that either holds a defined value or is empty. It is the return type of many APIs (`first()`, `indexOf()`, `getOptional()`, `findOptional()`, …).
