@@ -13,29 +13,74 @@ import {
 import {Optional} from "../../optional"
 import {StaticArrayList} from "../../list"
 
-const fromEntryFn = <K extends DictKeyType, V>(
-  entry: DictObjectEntry<K, V>
-): [DictKeyType, any] => [entry.key, entry.value]
+const hasOwn = Object.prototype.hasOwnProperty
+const propertyIsEnumerable = Object.prototype.propertyIsEnumerable
+
+const defineOwnEnumerable = (
+  target: any,
+  key: PropertyKey,
+  value: any
+): void => {
+  if (key === "__proto__") {
+    Object.defineProperty(target, key, {
+      value,
+      enumerable: true,
+      writable: true,
+      configurable: true
+    })
+  } else {
+    target[key] = value
+  }
+}
+
+const copyOwnEnumerable = (source: any, target: any): void => {
+  if (source === null || source === undefined) return
+  const keys = Object.keys(source)
+  for (let index = 0; index < keys.length; index++) {
+    const key = keys[index]
+    defineOwnEnumerable(target, key, source[key])
+  }
+  const symbols = Object.getOwnPropertySymbols(source)
+  for (let index = 0; index < symbols.length; index++) {
+    const symbol = symbols[index]
+    if (propertyIsEnumerable.call(source, symbol)) {
+      defineOwnEnumerable(target, symbol, source[symbol])
+    }
+  }
+}
 
 export const fromEntriesFn = <K extends DictKeyType, V>(
   entries: List<DictObjectEntry<K, V>>
 ): Dict<K, V> => {
-  const obj = Object.fromEntries(
-    entries.stream().map(fromEntryFn).collectArray()
-  ) as DictObject<K, V>
-  return KV.from(obj)
+  const obj: any = {}
+  const size = entries.size()
+  for (let index = 0; index < size; index++) {
+    const entry = entries.get(index) as DictObjectEntry<K, V>
+    defineOwnEnumerable(obj, entry.key, entry.value)
+  }
+  return KV.from(obj as DictObject<K, V>)
 }
 
 export class KV<K extends DictKeyType, V> implements Dict<K, V> {
   protected _map: DictObject<K, V>
   private readonly __iamDict = true
 
-  protected constructor(map?: DictObject<K, V>) {
+  protected constructor(map?: DictObject<K, V>, copy = true) {
     if (map) {
-      this._map = {...map}
+      this._map = copy ? {...map} : map
     } else {
       this._map = {} as DictObject<K, V>
     }
+  }
+
+  private snapshotEntries(): Array<DictObjectEntry<K, V>> {
+    const keys = Object.keys(this._map) as Array<K>
+    const entries = new Array<DictObjectEntry<K, V>>(keys.length)
+    for (let index = 0; index < keys.length; index++) {
+      const key = keys[index]
+      entries[index] = {key, value: this._map[key]}
+    }
+    return entries
   }
 
   static from<K extends DictKeyType, V>(map: DictObject<K, V>): Dict<K, V> {
@@ -77,12 +122,24 @@ export class KV<K extends DictKeyType, V> implements Dict<K, V> {
   }
 
   putAll(...obj: Array<DictObject<K, V>>): this {
-    this._map = obj.reduce((old, cur) => ({...old, ...cur}), this._map)
+    if (obj.length === 0) return this
+    const result: any = {}
+    copyOwnEnumerable(this._map, result)
+    for (let index = 0; index < obj.length; index++) {
+      copyOwnEnumerable(obj[index], result)
+    }
+    this._map = result as DictObject<K, V>
     return this
   }
 
   merge(...dict: Array<Dict<K, V>>): this {
-    this._map = dict.reduce((old, cur) => ({...old, ...cur.collect()}), this._map)
+    if (dict.length === 0) return this
+    const result: any = {}
+    copyOwnEnumerable(this._map, result)
+    for (let index = 0; index < dict.length; index++) {
+      copyOwnEnumerable(dict[index].collect(), result)
+    }
+    this._map = result as DictObject<K, V>
     return this
   }
 
@@ -119,7 +176,7 @@ export class KV<K extends DictKeyType, V> implements Dict<K, V> {
   }
 
   getOrDefault(key: K, defaultValue: V): V {
-    if (this.hasKey(key)) return this.get(key)
+    if (hasOwn.call(this._map, String(key))) return this.get(key)
     return defaultValue
   }
 
@@ -136,13 +193,7 @@ export class KV<K extends DictKeyType, V> implements Dict<K, V> {
   }
 
   entries(): List<DictObjectEntry<K, V>> {
-    return this.keys()
-      .stream()
-      .map(key => ({
-        key,
-        value: this._map[key]
-      }))
-      .collect(items => new StaticArrayList(items))
+    return new StaticArrayList(this.snapshotEntries())
   }
 
   size(): number {
@@ -156,67 +207,78 @@ export class KV<K extends DictKeyType, V> implements Dict<K, V> {
   mapValues<O>(mapper: (value: V) => O): Dict<K, O>
   mapValues<O>(mapper: (value: V, key: K) => O): Dict<K, O>
   mapValues<O>(mapper: (value: V, key: K) => O): Dict<K, O> {
-    const entries = this.entries()
-      .stream()
-      .map(e => [e.key, mapper(e.value, e.key)])
-      .collectArray()
-    const obj = Object.fromEntries(entries)
-    return new KV<K, O>(obj)
+    const entries = this.snapshotEntries()
+    const obj: any = {}
+    for (let index = 0; index < entries.length; index++) {
+      const entry = entries[index]
+      defineOwnEnumerable(obj, entry.key, mapper(entry.value, entry.key))
+    }
+    return new KV<K, O>(obj, false)
   }
 
   mapKeys<NK extends DictKeyType>(mapper: (value: K) => NK): Dict<NK, V> {
-    const entries: [NK, V][] = this.entries()
-      .stream()
-      .map<[NK, V]>(e => [mapper(e.key), e.value])
-      .collectArray()
-    const obj = Object.fromEntries(entries)
-    return new KV<NK, V>(obj as any)
+    const entries = this.snapshotEntries()
+    const obj: any = {}
+    for (let index = 0; index < entries.length; index++) {
+      const entry = entries[index]
+      defineOwnEnumerable(obj, mapper(entry.key), entry.value)
+    }
+    return new KV<NK, V>(obj, false)
   }
 
   map<KO extends DictKeyType, O>(
     mapper: (key: K, value: V) => DictObjectEntry<KO, O>
   ): Dict<K, O> {
-    const entries = this.entries()
-      .stream()
-      .map<[KO, O]>(e => {
-        const mapped = mapper(e.key, e.value)
-        return [mapped.key, mapped.value]
-      })
-      .collectArray()
-    const obj = Object.fromEntries(entries)
-    return new KV<K, O>(obj as any)
+    const entries = this.snapshotEntries()
+    const obj: any = {}
+    for (let index = 0; index < entries.length; index++) {
+      const entry = entries[index]
+      const mapped = mapper(entry.key, entry.value)
+      defineOwnEnumerable(obj, mapped.key, mapped.value)
+    }
+    return new KV<K, O>(obj, false)
   }
 
   equals(other: Dict<K, V>): boolean {
-    return (
-      !!other &&
-      other.size() === this.size() &&
-      this.entries()
-        .stream()
-        .reduce(
-          (old, cur) => old && other.hasKey(cur.key) && other.get(cur.key) === cur.value,
-          true
-        )
-    )
+    if (!other) return false
+    if (other.size() !== this.size()) return false
+    const entries = this.snapshotEntries()
+    for (let index = 0; index < entries.length; index++) {
+      const entry = entries[index]
+      if (!other.hasKey(entry.key) || other.get(entry.key) !== entry.value) {
+        return false
+      }
+    }
+    return true
   }
 
   select(predicate: DictEntryPredicate<K, V>): Dict<K, V> {
-    return fromEntriesFn(
-      this.entries()
-        .stream()
-        .filter((entry): entry is DictObjectEntry<K, V> => predicate(entry))
-        .collect(items => new StaticArrayList(items))
-    )
+    const entries = this.snapshotEntries()
+    const obj: any = {}
+    for (let index = 0; index < entries.length; index++) {
+      const entry = entries[index]
+      if (predicate(entry)) defineOwnEnumerable(obj, entry.key, entry.value)
+    }
+    return new KV<K, V>(obj, false)
   }
 
   count(predicate: DictEntryPredicate<K, V>): number {
-    return this.select(predicate).size()
+    const entries = this.snapshotEntries()
+    let count = 0
+    for (let index = 0; index < entries.length; index++) {
+      if (predicate(entries[index])) count++
+    }
+    return count
   }
 
   filter(predicate: DictEntryPredicate<K, V>): this {
-    const filtered = this.select(predicate)
-    this.clear()
-    this.merge(filtered)
+    const entries = this.snapshotEntries()
+    const filtered: any = {}
+    for (let index = 0; index < entries.length; index++) {
+      const entry = entries[index]
+      if (predicate(entry)) defineOwnEnumerable(filtered, entry.key, entry.value)
+    }
+    this._map = filtered as DictObject<K, V>
     return this
   }
 
@@ -225,10 +287,12 @@ export class KV<K extends DictKeyType, V> implements Dict<K, V> {
   }
 
   findOptional(predicate: DictEntryPredicate<K, V>): Optionable<V> {
-    return this.entries()
-      .stream()
-      .findOptional(entry => predicate(entry))
-      .map(entry => entry.value)
+    const entries = this.snapshotEntries()
+    for (let index = 0; index < entries.length; index++) {
+      const entry = entries[index]
+      if (predicate(entry)) return Optional.nullable(entry.value)
+    }
+    return Optional.empty()
   }
 
   hasElements(): boolean {
@@ -236,7 +300,10 @@ export class KV<K extends DictKeyType, V> implements Dict<K, V> {
   }
 
   isEmpty(): boolean {
-    return this.size() === 0
+    for (const key in this._map) {
+      if (hasOwn.call(this._map, key)) return false
+    }
+    return true
   }
 
   log(identifier?: string | number, entryFormatter?: DictLogFormatter<K, V>): this {
