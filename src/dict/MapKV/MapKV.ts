@@ -14,24 +14,37 @@ import {StaticArrayList} from "../../list"
 
 const propertyIsEnumerable = Object.prototype.propertyIsEnumerable
 
-const forEachSourceEntry = <K extends DictKeyType, V>(
-  source: DictObject<K, V> | Map<K, V>,
-  action: (key: K, value: V) => void
+const copyObjectToMap = <K extends DictKeyType, V>(
+  source: DictObject<K, V>,
+  target: Map<K, V>
 ): void => {
-  if (source instanceof Map) {
-    source.forEach((value, key) => action(key, value))
-  } else {
-    for (const key of Reflect.ownKeys(source)) {
-      if (propertyIsEnumerable.call(source, key)) {
-        action(key as K, (source as any)[key])
-      }
+  const keys = Object.keys(source)
+  for (let index = 0; index < keys.length; index++) {
+    const key = keys[index] as K
+    target.set(key, (source as any)[key])
+  }
+  const symbols = Object.getOwnPropertySymbols(source)
+  for (let index = 0; index < symbols.length; index++) {
+    const symbol = symbols[index]
+    if (propertyIsEnumerable.call(source, symbol)) {
+      target.set(symbol as K, (source as any)[symbol])
     }
   }
 }
 
+const mapsEqual = <K extends DictKeyType, V>(
+  left: Map<K, V>,
+  right: Map<K, V>
+): boolean => {
+  if (left.size !== right.size) return false
+  for (const [key, value] of left) {
+    if (!right.has(key) || right.get(key) !== value) return false
+  }
+  return true
+}
+
 export class MapKV<K extends DictKeyType, V> implements Dict<K, V> {
   protected _map: Map<K, V>
-  private readonly __iamDict = true
 
   protected constructor(
     map?: DictObject<K, V> | Map<K, V>,
@@ -42,8 +55,9 @@ export class MapKV<K extends DictKeyType, V> implements Dict<K, V> {
     } else if (map instanceof Map) {
       this._map = copy ? new Map(map) : map
     } else {
-      this._map = new Map<K, V>()
-      forEachSourceEntry(map, (key, value) => this._map.set(key, value))
+      const result = new Map<K, V>()
+      copyObjectToMap(map, result)
+      this._map = result
     }
   }
 
@@ -51,6 +65,20 @@ export class MapKV<K extends DictKeyType, V> implements Dict<K, V> {
     map: DictObject<K, V> | Map<K, V>
   ): MapKV<K, V> {
     return new MapKV<K, V>(map)
+  }
+
+  static fromEntries<K extends DictKeyType, V>(
+    entries: Iterable<[K, V]>
+  ): MapKV<K, V> {
+    return new MapKV<K, V>(new Map<K, V>(entries), false)
+  }
+
+  /**
+   * Wraps an existing Map without copying it. The caller must not mutate or
+   * reuse the provided Map outside this dictionary.
+   */
+  static wrap<K extends DictKeyType, V>(map: Map<K, V>): MapKV<K, V> {
+    return new MapKV<K, V>(map, false)
   }
 
   static ofValues<K extends DictKeyType, V>(
@@ -65,13 +93,13 @@ export class MapKV<K extends DictKeyType, V> implements Dict<K, V> {
     key5?: K,
     value5?: V
   ): MapKV<K, V> {
-    const dict = new MapKV<K, V>()
-    if (defined(key1)) dict.put(key1, value1)
-    if (defined(key2)) dict.put(key2, value2)
-    if (defined(key3)) dict.put(key3, value3)
-    if (defined(key4)) dict.put(key4, value4)
-    if (defined(key5)) dict.put(key5, value5)
-    return dict
+    const map = new Map<K, V>()
+    if (defined(key1)) map.set(key1, value1)
+    if (defined(key2)) map.set(key2, value2)
+    if (defined(key3)) map.set(key3, value3)
+    if (defined(key4)) map.set(key4, value4)
+    if (defined(key5)) map.set(key5, value5)
+    return new MapKV<K, V>(map, false)
   }
 
   static of<K extends DictKeyType, V>(map: Dict<K, V>): MapKV<K, V> {
@@ -88,18 +116,41 @@ export class MapKV<K extends DictKeyType, V> implements Dict<K, V> {
   }
 
   putAll(...obj: Array<DictObject<K, V> | Map<K, V>>): this {
-    for (const source of obj) {
-      forEachSourceEntry(source, (key, value) => this._map.set(key, value))
+    if (obj.length === 0) return this
+
+    let start = 0
+    if (this._map.size === 0) {
+      const first = obj[0]
+      if (first instanceof Map) {
+        this._map = new Map(first)
+      } else {
+        const target = new Map<K, V>()
+        copyObjectToMap(first, target)
+        this._map = target
+      }
+      start = 1
+    }
+
+    for (let index = start; index < obj.length; index++) {
+      const source = obj[index]
+      if (source instanceof Map) {
+        source.forEach((value, key) => this._map.set(key, value))
+      } else {
+        copyObjectToMap(source, this._map)
+      }
     }
     return this
   }
 
   merge(...dict: Array<Dict<K, V>>): this {
-    for (const other of dict) {
-      if (other instanceof MapKV) {
-        other._map.forEach((value, key) => this._map.set(key, value))
+    for (let index = 0; index < dict.length; index++) {
+      const other = dict[index]
+      const isMapKv = other instanceof MapKV
+      const source = isMapKv ? other._map : other.collectMap()
+      if (this._map.size === 0) {
+        this._map = isMapKv ? new Map(source) : source
       } else {
-        other.collectMap().forEach((value, key) => this._map.set(key, value))
+        source.forEach((value, key) => this._map.set(key, value))
       }
     }
     return this
@@ -115,7 +166,20 @@ export class MapKV<K extends DictKeyType, V> implements Dict<K, V> {
   }
 
   collect(): DictObject<K, V> {
-    return Object.fromEntries(this._map) as DictObject<K, V>
+    const result: any = {}
+    for (const [key, value] of this._map) {
+      if (typeof key === "string" && key === "__proto__") {
+        Object.defineProperty(result, key, {
+          value,
+          enumerable: true,
+          writable: true,
+          configurable: true
+        })
+      } else {
+        result[key] = value
+      }
+    }
+    return result as DictObject<K, V>
   }
 
   collectMap(): Map<K, V> {
@@ -132,7 +196,9 @@ export class MapKV<K extends DictKeyType, V> implements Dict<K, V> {
   }
 
   getOrDefault(key: K, defaultValue: V): V {
-    if (this._map.has(key)) return this._map.get(key) as V
+    const value = this._map.get(key)
+    if (value !== undefined) return value as V
+    if (this._map.has(key)) return value as V
     return defaultValue
   }
 
@@ -194,23 +260,10 @@ export class MapKV<K extends DictKeyType, V> implements Dict<K, V> {
     if (!other) return false
     if (other === this) return true
     if (other instanceof MapKV) {
-      if (other._map.size !== this._map.size) return false
-      let equal = true
-      this._map.forEach((value, key) => {
-        if (equal && (!other._map.has(key) || other._map.get(key) !== value)) {
-          equal = false
-        }
-      })
-      return equal
+      return mapsEqual(this._map, other._map)
     }
     if (other.size() !== this._map.size) return false
-    let equal = true
-    this._map.forEach((value, key) => {
-      if (equal && (!other.hasKey(key) || other.get(key) !== value)) {
-        equal = false
-      }
-    })
-    return equal
+    return mapsEqual(this._map, other.collectMap())
   }
 
   select(predicate: DictEntryPredicate<K, V>): MapKV<K, V> {
@@ -239,16 +292,14 @@ export class MapKV<K extends DictKeyType, V> implements Dict<K, V> {
   }
 
   find(predicate: DictEntryPredicate<K, V>): V | undefined {
-    for (const key of this._map.keys()) {
-      const value = this._map.get(key) as V
+    for (const [key, value] of this._map) {
       if (predicate({key, value})) return value
     }
     return undefined
   }
 
   findOptional(predicate: DictEntryPredicate<K, V>): Optionable<V> {
-    for (const key of this._map.keys()) {
-      const value = this._map.get(key) as V
+    for (const [key, value] of this._map) {
       if (predicate({key, value})) return Optional.nullable(value)
     }
     return Optional.empty()
@@ -281,6 +332,18 @@ export class MapKV<K extends DictKeyType, V> implements Dict<K, V> {
   }
 
   toString(): string {
-    return JSON.stringify(this.collect())
+    const parts: Array<string> = []
+    this._map.forEach((value, key) => {
+      if (typeof key === "symbol") return
+      const serialized = JSON.stringify(value)
+      if (serialized === undefined) return
+      parts.push(`${JSON.stringify(String(key))}:${serialized}`)
+    })
+    return `{${parts.join(",")}}`
   }
 }
+
+Object.defineProperty(MapKV.prototype, "__iamDict", {
+  value: true,
+  configurable: true
+})
