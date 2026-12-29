@@ -99,6 +99,16 @@ export class KV<K extends DictKeyType, V> implements Dict<K, V> {
     return {...this._map}
   }
 
+  collectMap(): Map<K, V> {
+    const map = new Map<K, V>()
+    for (const key of Reflect.ownKeys(this._map)) {
+      if (Object.prototype.propertyIsEnumerable.call(this._map, key)) {
+        map.set(key as K, this._map[key as K])
+      }
+    }
+    return map
+  }
+
   remove(key: K): this {
     delete this._map[key]
     return this

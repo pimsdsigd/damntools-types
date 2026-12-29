@@ -68,6 +68,8 @@ export interface Dict<K extends DictKeyType, V> {
 
   collect(): DictObject<K, V>
 
+  collectMap(): Map<K, V>
+
   keys(): List<K>
 
   values(): List<V>

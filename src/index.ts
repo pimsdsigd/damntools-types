@@ -1,5 +1,5 @@
 import {ArrayList, BasicQueue, StaticArrayList, UniqueList} from "./list"
-import {KV, StaticKV} from "./dict"
+import {KV, MapKV, StaticKV} from "./dict"
 import {Enum} from "./enum"
 import {isOptional, Optional} from "./optional"
 import {
@@ -74,6 +74,7 @@ export {
   Functions,
   UniqueList,
   KV,
+  MapKV,
   StaticKV,
   DictUtils,
   BasicQueue,
